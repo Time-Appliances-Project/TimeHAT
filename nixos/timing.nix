@@ -34,31 +34,38 @@ let
   # the next boot would use the wrong rate.
   gpsBaud = "38400";
 
-  # ts2phc reads the NMEA output from a pseudo-terminal and not from the port.
-  # It cannot set the speed of a serial port: it writes the speed constant into
-  # c_cflag, and since glibc 2.42 the constants are plain numbers and not flag
-  # bits, so the port ends up at speed 0 and the kernel runs it at 9600. socat
-  # sets the speed with cfsetispeed and cfsetospeed (its ispeed and ospeed
-  # options; its b38400 option has the same fault as ts2phc) and passes the NMEA
-  # output to ts2phc through a pseudo-terminal, which has no speed. socat's raw
-  # and rawer options clear the speed again, so the port is made raw with
-  # cfmakeraw. When linuxptp sets the speed with those calls, point ts2phc at
-  # the port again and remove the gps-nmea unit.
+  # The pseudo-terminal that carries the NMEA output from gps-nmea to ts2phc.
+  #
+  # Why ts2phc does not read the port itself: it cannot set the speed of a
+  # serial port. It writes the speed constant into c_cflag, and since glibc 2.42
+  # the constants are plain numbers rather than flag bits, so the port ends up
+  # at speed 0 and the kernel runs it at 9600.
+  #
+  # socat sets the speed with cfsetispeed and cfsetospeed (its ispeed and ospeed
+  # options; its b38400 option has the same fault as ts2phc) and passes the
+  # output on through a pseudo-terminal, which has no speed. Its raw and rawer
+  # options clear the speed again, so the port is made raw with cfmakeraw.
+  #
+  # Once linuxptp sets the speed with those calls, point ts2phc at the port
+  # again and remove the gps-nmea unit.
   nmeaPty = "/run/gps-nmea";
 
   # A stable name for the clock of the i226. The onboard Ethernet can register a
   # clock too, and the numbers of /dev/ptpN follow the probe order.
   phc = "/dev/ptp-i226";
 
+  # The units of the time chain wait for the i226 by this name, and they stop
+  # with it when igc is reloaded.
+  nicDevice = "sys-subsystem-net-devices-${nic}.device";
+
   # The table that converts between UTC and the TAI of the i226 clock. ts2phc,
   # ptp4l and chrony all read this one file, so they agree on the offset.
   leapSeconds = "${pkgs.tzdata}/share/zoneinfo/leap-seconds.list";
 
-  # The configuration keys for time pulse 1 of the NEO-M9N. The pulse has a rate
-  # of 1 Hz and a rising edge on the UTC second. There is no pulse until the
-  # receiver is locked, and then the pulse is 500 ms high. Every key that the
-  # chain depends on is set here, and none is left to the defaults of the
-  # receiver. The cable delay is for 3 m of coax cable at about 5 ns per metre.
+  # The configuration keys for time pulse 1 of the NEO-M9N: a 1 Hz pulse with a
+  # rising edge on the UTC second. Every key that the chain depends on is set
+  # here, and none is left to the defaults of the receiver. Periods and lengths
+  # are in microseconds, and the cable delay is in nanoseconds.
   #
   # The 50% duty cycle matters later in the chain. The stock igc driver
   # timestamps both edges of the pulse, and ts2phc tells the edges apart by the
@@ -66,25 +73,24 @@ let
   # receiver, ts2phc would still lock, but on the edge that it saw first, and
   # that edge could be the wrong one.
   #
-  # The values use raw units: periods and lengths in microseconds, and the cable
-  # delay in nanoseconds. DYNMODEL 2 is the stationary platform model. The
-  # antenna does not move, and the position solution, and with it the timing, is
-  # steadier when the receiver knows that.
+  # DYNMODEL 2 is the stationary platform model. The antenna does not move, and
+  # the position solution, and with it the timing, is steadier when the receiver
+  # knows that.
   gpsKeys = [
-    "CFG-TP-TP1_ENA,1"
+    "CFG-TP-TP1_ENA,1" # pulse output on
     "CFG-TP-PULSE_DEF,0" # period, not frequency
     "CFG-TP-PULSE_LENGTH_DEF,1" # length, not ratio
-    "CFG-TP-PERIOD_TP1,1000000"
-    "CFG-TP-PERIOD_LOCK_TP1,1000000"
-    "CFG-TP-LEN_TP1,0"
-    "CFG-TP-LEN_LOCK_TP1,500000"
-    "CFG-TP-USE_LOCKED_TP1,1"
-    "CFG-TP-SYNC_GNSS_TP1,1"
-    "CFG-TP-ALIGN_TO_TOW_TP1,1"
-    "CFG-TP-POL_TP1,1"
+    "CFG-TP-PERIOD_TP1,1000000" # 1 Hz
+    "CFG-TP-PERIOD_LOCK_TP1,1000000" # 1 Hz once locked
+    "CFG-TP-LEN_TP1,0" # no pulse until locked
+    "CFG-TP-LEN_LOCK_TP1,500000" # 500 ms once locked
+    "CFG-TP-USE_LOCKED_TP1,1" # use the *_LOCK_ values once locked
+    "CFG-TP-SYNC_GNSS_TP1,1" # sync the pulse to GNSS time
+    "CFG-TP-ALIGN_TO_TOW_TP1,1" # edge on the second
+    "CFG-TP-POL_TP1,1" # rising edge marks the second
     "CFG-TP-TIMEGRID_TP1,0" # UTC
-    "CFG-TP-ANT_CABLEDELAY,15"
-    "CFG-NAVSPG-DYNMODEL,2"
+    "CFG-TP-ANT_CABLEDELAY,15" # 3 m of coax at about 5 ns per metre
+    "CFG-NAVSPG-DYNMODEL,2" # stationary
   ];
 
   # Send an alert through site.notifyCommand, or only write it to the journal
@@ -271,7 +277,22 @@ in
     requires = [ "gps-config.service" ];
     after = [ "gps-config.service" ];
     serviceConfig = {
-      ExecStart = "${lib.getExe pkgs.socat} -u ${gpsPort},ispeed=${gpsBaud},ospeed=${gpsBaud},cfmakeraw,clocal=1 pty,rawer,link=${nmeaPty}";
+      ExecStart =
+        let
+          port = lib.concatStringsSep "," [
+            gpsPort
+            "ispeed=${gpsBaud}"
+            "ospeed=${gpsBaud}"
+            "cfmakeraw" # raw mode, and the speed set above stays
+            "clocal=1" # ignore the modem lines
+          ];
+          pty = lib.concatStringsSep "," [
+            "pty"
+            "rawer"
+            "link=${nmeaPty}"
+          ];
+        in
+        "${lib.getExe pkgs.socat} -u ${port} ${pty}";
       Restart = "always";
       RestartSec = 5;
     };
@@ -284,9 +305,9 @@ in
     requires = [ "gps-nmea.service" ];
     after = [
       "gps-nmea.service"
-      "sys-subsystem-net-devices-${nic}.device"
+      nicDevice
     ];
-    bindsTo = [ "sys-subsystem-net-devices-${nic}.device" ];
+    bindsTo = [ nicDevice ];
     serviceConfig = {
       ExecStart = "${pkgs.linuxptp}/bin/ts2phc -f ${ts2phcConf} -s nmea -m";
       Restart = "always";
@@ -330,18 +351,7 @@ in
   # igc does. A reboot would too, but this machine has no RTC and would serve a
   # stale date until the GPS locks.
   #
-  # ts2phc logs one offset line for every pulse. If its journal has no such line
-  # for half a minute, the watchdog reloads igc when the kernel logged a
-  # transmit timestamp timeout in the last minute, and restarts ts2phc
-  # otherwise. The watchdog also restarts ts2phc while the receiver has no fix
-  # and sends no pulse. That restart costs nothing. The reload takes the link
-  # down for a few seconds, so it runs at most once in 30 minutes, and every
-  # reload sends a notification. Ten minutes without a pulse sends one too,
-  # because chrony has then left the GPS for the network sources.
-  #
-  # This is one long-running unit and not a timer. A timer that fires every 30 s
-  # makes the manager log a start and a finish each time, which is thousands of
-  # journal entries a day for a check that almost never acts.
+  # The watchdog tells the two apart; the recovery rules are in its script.
   systemd.services.ts2phc-watchdog = {
     description = "Recover ts2phc when the i226 stops delivering pulses";
     wantedBy = [ "multi-user.target" ];
@@ -369,13 +379,36 @@ in
         systemctl restart chronyd.service
       }
 
+      poll=30 # seconds between checks, and the window that has to hold a pulse
+      reload_gap=1800 # at least this many seconds between igc reloads
+      urgent_after=$((600 / poll)) # silent checks in a row that make 10 minutes
+
+      # ts2phc logs one offset line for every pulse.
+      pulse_seen() {
+        journalctl --namespace=ts2phc --unit=ts2phc.service --since=-"$poll"s --output=cat | grep -q " offset "
+      }
+
+      igc_timing_out() {
+        journalctl --dmesg --since=-60s --output=cat | grep -q "Tx timestamp timeout"
+      }
+
+      # Recovery when no pulse arrives within a poll interval:
+      #   - Reload igc if the kernel logged a transmit timestamp timeout in the
+      #     last minute. The reload takes the link down for a few seconds, so it
+      #     runs at most once in $reload_gap, and every reload sends a
+      #     notification.
+      #   - Otherwise restart ts2phc. This also happens while the receiver has
+      #     no fix and sends no pulse, and costs nothing.
+      #   - Ten minutes without a pulse sends a notification too, because
+      #     chrony has then left the GPS for the network sources.
+      #
       # The first check is 2 min after boot, which gives the receiver time to
       # start.
       sleep 120
       silent=0
       last_reload=0
       while true; do
-        if journalctl --namespace=ts2phc --unit=ts2phc.service --since=-30s --output=cat | grep -q " offset "; then
+        if pulse_seen; then
           silent=0
           # chronyd leaves the GPS unselectable when it started before the
           # lock.
@@ -383,23 +416,25 @@ in
         else
           silent=$((silent + 1))
           now=$(date +%s)
-          if journalctl --dmesg --since=-60s --output=cat | grep -q "Tx timestamp timeout" &&
-            [ $((now - last_reload)) -ge 1800 ]; then
+          if igc_timing_out && [ $((now - last_reload)) -ge "$reload_gap" ]; then
             notify "ntp: i226 time-sync interrupt stuck, reloading igc" high
             last_reload=$now
             reload_igc
           else
-            echo "no ts2phc offset in 30 s; restarting it"
+            echo "no ts2phc offset in $poll s; restarting it"
             systemctl restart ts2phc.service
           fi
-          # 20 checks at 30 s each.
-          if [ "$silent" -eq 20 ]; then
+          if [ "$silent" -eq "$urgent_after" ]; then
             notify "ntp: no GPS pulse for 10 minutes, the clock is off GPS" urgent
           fi
         fi
-        sleep 30
+        sleep "$poll"
       done
     '';
+
+    # This is one long-running unit and not a timer. A timer that fires every
+    # 30 s makes the manager log a start and a finish each time, which is
+    # thousands of journal entries a day for a check that almost never acts.
     serviceConfig.Restart = "always";
   };
 
@@ -413,9 +448,9 @@ in
     wants = [ "ts2phc.service" ];
     after = [
       "ts2phc.service"
-      "sys-subsystem-net-devices-${nic}.device"
+      nicDevice
     ];
-    bindsTo = [ "sys-subsystem-net-devices-${nic}.device" ];
+    bindsTo = [ nicDevice ];
     serviceConfig = {
       # Before ts2phc steps the clock of the i226, ptp4l would serve its stale
       # date as a GNSS-locked grandmaster, and every PTP client on lan1 would
@@ -486,21 +521,25 @@ in
   systemd.services.chronyd = {
     wants = [ "ts2phc.service" ];
     after = [ "ts2phc.service" ];
-    # Turning on hardware timestamping on a NIC needs CAP_NET_ADMIN. The module
-    # leaves that capability out of its bounding set. Without it, chrony falls
-    # back to software timestamps and says so only in its log.
-    serviceConfig.CapabilityBoundingSet = [ "CAP_NET_ADMIN" ];
+    serviceConfig = {
+      # Turning on hardware timestamping on a NIC needs CAP_NET_ADMIN. The
+      # module leaves that capability out of its bounding set. Without it,
+      # chrony falls back to software timestamps and says so only in its log.
+      CapabilityBoundingSet = [ "CAP_NET_ADMIN" ];
 
-    # If chrony reads the clock of the i226 before ts2phc steps it, it follows
-    # the stale date, then sees the GPS jump by weeks against the NTS servers.
-    # It marks the GPS a falseticker, and the step leaves the error bound of the
-    # GPS above the maximum distance, so the GPS stays unselectable until the
-    # bound decays. If the GPS does not lock in 5 min, chronyd starts anyway
-    # with the GPS unselectable and follows the NTS servers, and the watchdog
-    # makes the GPS selectable when ts2phc locks. Both scripts run outside the
-    # sandbox of chronyd (the + prefix) to read the journal.
-    serviceConfig.ExecStartPre = "-+${waitForGpsLock}";
-    serviceConfig.ExecStartPost = "-+${selectGpsIfLocked}";
-    serviceConfig.TimeoutStartSec = "6min";
+      # If chrony reads the clock of the i226 before ts2phc steps it, it follows
+      # the stale date, then sees the GPS jump by weeks against the NTS servers.
+      # It marks the GPS a falseticker, and the step leaves the error bound of
+      # the GPS above the maximum distance, so the GPS stays unselectable until
+      # the bound decays. If the GPS does not lock in 5 min, chronyd starts
+      # anyway with the GPS unselectable and follows the NTS servers, and the
+      # watchdog makes the GPS selectable when ts2phc locks. Both scripts run
+      # outside the sandbox of chronyd (the + prefix) to read the journal.
+      ExecStartPre = "-+${waitForGpsLock}";
+      ExecStartPost = "-+${selectGpsIfLocked}";
+
+      # The wait above can take 5 min, and systemd would cut it off at 90 s.
+      TimeoutStartSec = "6min";
+    };
   };
 }
