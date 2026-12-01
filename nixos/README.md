@@ -69,6 +69,40 @@ NEO-M9N --NMEA (UART)--> socat -> ts2phc --+
 
 The switch port must carry `lan1` untagged and the `lan2` VLAN tagged. If you do not need a second segment, remove `lan2` from `network.nix` and the `leg-replies` table.
 
+## Updating the pinned inputs
+
+`flake.lock` pins two inputs, and they move different parts of the system:
+
+- `nixpkgs` supplies the packages and modules: chrony, linuxptp, systemd and the NixOS options.
+- `nixos-hardware` supplies the Raspberry Pi vendor kernel and the board firmware.
+
+Update them one at a time, so that you can tell which one caused a problem:
+
+```
+nix flake update nixpkgs
+nix flake update nixos-hardware
+```
+
+`nix flake update` with no name moves both. Run `git diff flake.lock` to see the new revisions, and `git checkout flake.lock` to undo an update that you do not want.
+
+Build before you deploy: `nix build .#nixosConfigurations.<hostName>.config.system.build.toplevel`, with the `hostName` from `site.nix`. Then deploy with the `nixos-rebuild` command above. If the new system misbehaves, run `nixos-rebuild switch --rollback` on the Pi.
+
+What to expect and check:
+
+- **A `nixos-hardware` update can change the kernel.** The kernel is not in the binary cache, so it is compiled again (see Build and install). A new kernel takes effect at the next boot. The board has no RTC, so after a reboot the server answers no clients until `ts2phc` has locked. Reboot at a quiet time.
+- **New kernel options.** `kernel.nix` switches off option groups that a time server does not need. A kernel update that adds a new HAT driver brings that driver back as a module, which costs build time and nothing else. Add the option to the list if you want it gone.
+- **Check the page size.** After a kernel update, `getconf PAGESIZE` must print `4096`. A different value means the override in `kernel.nix` no longer applies, and the data corruption described below can return.
+- **Check the time chain.** After the reboot, confirm that `ts2phc` reaches `s2`, that `chronyc sources` shows `#* GPS`, and that `ethtool -T lan1` still lists a hardware clock (see Check that it works).
+- **A `nixpkgs` update can bring a fixed `linuxptp`.** If its release sets the serial speed correctly, `ts2phc` can read the port directly, and the `gps-nmea` unit can go (see the glibc item below).
+
+### Why `nixpkgs` follows `nixos-unstable`
+
+The Raspberry Pi 5 support is recent in NixOS. The SD image of the 26.05 release did not have the Pi 5 boot files, and the support first arrived in the development branch that became 26.11. The flake therefore tracks `nixos-unstable`, for now.
+
+A release branch is the better choice for a server in the long run, because it changes less between updates. Unstable moves daily, which is why `flake.lock` pins exact revisions, and why you should update one input at a time and check the result as described above.
+
+This configuration has not been tested on a release branch. To try one, change `nixpkgs.url` in `flake.nix` (for example to `github:NixOS/nixpkgs/nixos-26.11`), run `nix flake update nixpkgs`, build the image, and check that it boots a Pi 5 and passes the checks above. Leave `system.stateVersion` as it is.
+
 ## First boot
 
 The host comes up on the static address from `site.nix`, and you log in as root with your key on `lan1` (`ssh root@<lan1 address>`). The firewall drops SSH on `lan2`.
