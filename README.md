@@ -22,6 +22,10 @@ Choose the correct zip for your kernel version (`uname -r`):
 | 6.6.x (RPi5 stable as of 4/2025) | `intel-igc-ppsfix_rpi5_6_6.zip` |
 | 6.12.x (RPi5 previous, Intel OOT driver based) | `intel-igc-ppsfix_rpi5_6_12.zip` |
 | 6.12.62 (RPi5 latest as of 3/9/2026, upstream source based) | `intel-igc-ppsfix_rpi5_6.12.62.zip` |
+| 6.18.0 to 6.18.44 (upstream v6.18.0 source based) | `intel-igc-ppsfix_rpi5_6.18.34.zip` |
+| 6.18.45 and later (RPi5 latest as of 12/4/2026, rpi-6.18.y 6.18.66 source based) | `intel-igc-ppsfix_rpi5_6.18.66.zip` |
+
+> The 6.18.66 zip uses DKMS version `6.18.66-ppsfix.1`; use that in place of `6.12.0-ppsfix.1` in the commands below.
 
 ## What the Patch Fixes
 
