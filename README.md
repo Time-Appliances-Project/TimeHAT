@@ -25,7 +25,8 @@ Choose the correct zip for your kernel version (`uname -r`):
 | 6.18.0 to 6.18.44 (upstream v6.18.0 source based) | `intel-igc-ppsfix_rpi5_6.18.34.zip` |
 | 6.18.45 and later (RPi5 latest as of 12/4/2026, rpi-6.18.y 6.18.66 source based) | `intel-igc-ppsfix_rpi5_6.18.66.zip` |
 
-> The 6.18.66 zip uses DKMS version `6.18.66-ppsfix.1`; use that in place of `6.12.0-ppsfix.1` in the commands below.
+> The 6.12.62 ZIP uses DKMS version `6.12.0-ppsfix.2`. The 6.18.34 ZIP uses `6.12.0-ppsfix.1`.
+> The 6.18.66 ZIP uses DKMS version `6.18.66-ppsfix.1`; use the version for your ZIP in the commands below.
 
 ## What the Patch Fixes
 
@@ -52,6 +53,11 @@ Choose the correct zip for your kernel version (`uname -r`):
 **Problem:** The stock `igc_adapter` struct doesn't track which pins and flags are assigned to each EXTTS channel.
 
 **Fix:** Adds `ts0_pin`, `ts1_pin`, `ts0_flags`, `ts1_flags` fields to the adapter struct, used by the GPIO edge filtering logic.
+
+### 5. AUX1 PPS Timestamp Handling (6.12.62)
+
+The AUX1 handler reads both timestamp registers even when it filters out the edge.
+The fix is included in the [6.12.62 driver ZIP](intel-igc-ppsfix_rpi5_6.12.62.zip). See the [bench results](timehat-aux1-test-finding.md).
 
 ---
 
@@ -92,8 +98,8 @@ cd intel-igc-ppsfix_6_12
 
 ```bash
 sudo dkms add .
-sudo dkms build --force igc -v 6.12.0-ppsfix.1
-sudo dkms install --force igc -v 6.12.0-ppsfix.1
+sudo dkms build --force igc -v 6.12.0-ppsfix.2
+sudo dkms install --force igc -v 6.12.0-ppsfix.2
 ```
 
 3. **Back up the stock kernel module and replace it:**
@@ -126,11 +132,11 @@ If you edit the source files and need to rebuild:
 
 ```bash
 # Copy changed source to DKMS tree
-sudo cp ~/intel-igc-ppsfix_6_12/src/igc_main.c /usr/src/igc-6.12.0-ppsfix.1/src/igc_main.c
+sudo cp ~/intel-igc-ppsfix_6_12/src/igc_main.c /usr/src/igc-6.12.0-ppsfix.2/src/igc_main.c
 
 # Rebuild and reinstall
-sudo dkms build --force igc -v 6.12.0-ppsfix.1
-sudo dkms install --force igc -v 6.12.0-ppsfix.1
+sudo dkms build --force igc -v 6.12.0-ppsfix.2
+sudo dkms install --force igc -v 6.12.0-ppsfix.2
 
 # Reload without rebooting
 sudo rmmod igc && sudo modprobe igc
